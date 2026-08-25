@@ -18,14 +18,18 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from source import SourceError, SourceInput, default_obsidian_dir, parse_source, validate_knowledge
+
 
 PROJECT_DIR = Path(__file__).resolve().parent
 PIPELINE = PROJECT_DIR / "pipeline.py"
-OBSIDIAN_MIRROR_DIR = Path("/Users/alan/Obsidian/E2M")
+OBSIDIAN_MIRROR_DIR = default_obsidian_dir()
 PIPELINE_STAGES = (
+    "Source Metadata",
+    "Video Download",
     "Audio",
     "Whisper ASR",
-    "Transcript / prompt",
+    "Transcript",
     "Visual Selection",
     "Article",
     "Frames",
@@ -53,9 +57,13 @@ def new_stage_states() -> dict[str, StageState]:
 @dataclass
 class State:
     video: Path | None = None
+    source: SourceInput | None = None
     video_info: VideoInfo | None = None
     output: Path | None = None
     output_explicit: bool = False
+    obsidian_dir: Path | None = None
+    knowledge: str | None = None
+    knowledge_locked: bool = False
     view: str = "home"
     stage: str = "等待输入"
     result: str = ""
@@ -172,16 +180,21 @@ def choose_video_file() -> tuple[Path | None, str | None]:
     return selected, None
 
 
-def select_video(state: State, video: Path) -> None:
-    video = video.expanduser().resolve()
-    if not video.is_file():
+def select_source(state: State, value: str | Path) -> None:
+    try:
+        source = parse_source(value)
+    except SourceError as exc:
         state.video = None
+        state.source = None
         state.video_info = None
         state.view = "home"
-        state.message = f"找不到视频文件：{video}"
+        state.message = str(exc)
         return
-    state.video = video
-    state.video_info = probe_video(video)
+    state.source = source
+    state.video = source.local_path
+    # ffprobe is metadata-only and does not start the E2M processing pipeline;
+    # URL sources are probed after yt-dlp acquisition.
+    state.video_info = probe_video(source.local_path) if source.local_path else None
     state.view = "selected"
     state.stage = "等待运行"
     state.result = ""
@@ -191,8 +204,14 @@ def select_video(state: State, video: Path) -> None:
     state.mirror_path = None
     state.mirror_error = None
     state.message = ""
+    if not state.knowledge_locked:
+        state.knowledge = None
     if not state.output_explicit:
         state.output = None
+
+
+def select_video(state: State, video: Path) -> None:
+    select_source(state, video)
 
 
 def pick_video(stdscr: curses.window, state: State) -> None:
@@ -216,6 +235,58 @@ def pick_video(stdscr: curses.window, state: State) -> None:
         state.message = error
     elif selected is not None:
         select_video(state, selected)
+
+
+def prompt_url(stdscr: curses.window, state: State) -> None:
+    stdscr.erase()
+    put(stdscr, 0, "English2Meaning", curses.A_BOLD)
+    put(stdscr, 2, "Video URL:")
+    put(stdscr, 3, "输入 http/https URL；Esc 取消")
+    stdscr.refresh()
+    try:
+        curses.echo()
+        raw = stdscr.getstr(5, 0, 4096).decode("utf-8", errors="replace").strip()
+    except (curses.error, UnicodeError):
+        raw = ""
+    finally:
+        curses.noecho()
+    if raw:
+        select_source(state, raw)
+
+
+def choose_knowledge(stdscr: curses.window, state: State) -> bool:
+    """Ask only after source selection and before starting pipeline."""
+
+    if state.knowledge_locked and state.knowledge in {"include", "exclude"}:
+        return True
+    while True:
+        stdscr.erase()
+        put(stdscr, 0, "English2Meaning", curses.A_BOLD)
+        if state.source and state.source.kind == "url":
+            put(stdscr, 2, f"URL: {state.source.url}")
+        elif state.video:
+            put(stdscr, 2, f"Video: {state.video.name}")
+        put(stdscr, 4, "是否将这份资料加入知识库候选池？")
+        put(stdscr, 6, "[Y] 是：允许后续提炼为 Concept/MOC")
+        put(stdscr, 7, "[N] 否：仅保存为英语学习 Source")
+        put(stdscr, 8, "[C] 取消当前任务")
+        stdscr.refresh()
+        key = stdscr.getch()
+        if key in (ord("y"), ord("Y")):
+            state.knowledge = "include"
+            return True
+        if key in (ord("n"), ord("N")):
+            state.knowledge = "exclude"
+            return True
+        if key in (ord("c"), ord("C"), 27):
+            state.video = None
+            state.source = None
+            state.video_info = None
+            state.output = None if not state.output_explicit else state.output
+            state.knowledge = None if not state.knowledge_locked else state.knowledge
+            state.view = "home"
+            state.message = "已取消；未启动任何处理进程"
+            return False
 
 
 def read_metrics(output: Path | None) -> dict[str, int]:
@@ -269,77 +340,80 @@ def complete_stages_before(state: State, name: str) -> None:
 
 
 def update_stage_from_line(state: State, line: str) -> None:
-    """Parse the markers emitted by the current six-stage pipeline."""
+    """Parse explicit stage markers emitted by the current pipeline."""
 
-    if "[1/6]" in line:
-        if "复用" in line:
-            set_stage(state, "Audio", "done")
-            set_stage(state, "Whisper ASR", "done")
-            set_stage(state, "Transcript / prompt", "running")
-            state.stage = "Transcript / prompt"
-        else:
+    failed = "失败" in line or "failed" in line.lower()
+    if line.startswith("Run output:"):
+        state.output = Path(line[len("Run output:") :].strip()).expanduser().resolve()
+    elif line.startswith("run:"):
+        state.output = Path(line[len("run:") :].strip()).expanduser().resolve()
+    elif line.startswith("[Source Metadata]"):
+        status = "failed" if failed else ("running" if "读取 yt-dlp" in line else "done")
+        set_stage(state, "Source Metadata", status)
+        state.stage = "Source Metadata"
+    elif line.startswith("[Video Download]"):
+        status = "failed" if failed else ("running" if "下载包含" in line else "done")
+        set_stage(state, "Video Download", status)
+        state.stage = "Video Download"
+    elif line.startswith("[Audio]"):
+        set_stage(state, "Source Metadata", "done")
+        set_stage(state, "Video Download", "done")
+        if failed:
+            status = "failed"
+        elif "提取" in line:
             set_stage(state, "Audio", "running")
-            state.stage = "Audio"
-        return
-    if "[2/6]" in line:
+            status = "running"
+        else:
+            status = "done"
+        set_stage(state, "Audio", status)
+        state.stage = "Audio"
+    elif line.startswith("[Whisper ASR]"):
         set_stage(state, "Audio", "done")
-        set_stage(state, "Whisper ASR", "running")
+        status = "failed" if failed else ("running" if "language=" in line else "done")
+        set_stage(state, "Whisper ASR", status)
         state.stage = "Whisper ASR"
-        return
-    if "[3/6]" in line:
+    elif line.startswith("[Transcript]"):
         set_stage(state, "Audio", "done")
         set_stage(state, "Whisper ASR", "done")
-        set_stage(state, "Transcript / prompt", "running")
-        state.stage = "Transcript / prompt"
-        return
-    if "ASR seconds:" in line:
-        match = re.search(r"ASR seconds:\s*([0-9.]+)", line)
-        elapsed = float(match.group(1)) if match else None
+        set_stage(state, "Transcript", "failed" if failed else "done")
+        elapsed_match = re.search(r"ASR seconds:\s*([0-9.]+)", line)
+        elapsed = float(elapsed_match.group(1)) if elapsed_match else None
         set_stage(state, "Whisper ASR", "done", elapsed)
-        return
-    if "[4/6]" in line:
-        set_stage(state, "Transcript / prompt", "done")
-        if "使用 points JSON" in line:
-            set_stage(state, "Visual Selection", "done")
-            state.stage = "Visual Selection"
-        else:
-            set_stage(state, "Visual Selection", "running")
-            state.stage = "Visual Selection"
-        return
-    if "selector points:" in line:
-        match = re.search(r"elapsed:\s*([0-9.]+)s", line)
-        elapsed = float(match.group(1)) if match else None
-        set_stage(state, "Visual Selection", "done", elapsed)
+        state.stage = "Transcript"
+    elif line.startswith("[Visual Selection]"):
+        set_stage(state, "Transcript", "done")
+        status = "failed" if failed else ("running" if "本地 selector" in line or "重试" in line else "done")
+        elapsed_match = re.search(r"elapsed:\s*([0-9.]+)s", line)
+        elapsed = float(elapsed_match.group(1)) if elapsed_match else None
+        set_stage(state, "Visual Selection", status, elapsed)
         state.stage = "Visual Selection"
-        return
-    if "[5/6]" in line:
+    elif line.startswith("[Article]"):
         complete_stages_before(state, "Article")
-        set_stage(state, "Article", "running")
+        status = "failed" if failed else ("running" if "生成" in line else "done")
+        elapsed_match = re.search(r"elapsed:\s*([0-9.]+)s", line)
+        elapsed = float(elapsed_match.group(1)) if elapsed_match else None
+        set_stage(state, "Article", status, elapsed)
         state.stage = "Article"
-        return
-    if "article chars:" in line:
-        match = re.search(r"elapsed:\s*([0-9.]+)s", line)
-        elapsed = float(match.group(1)) if match else None
-        set_stage(state, "Article", "done", elapsed)
-        state.stage = "Article"
-        return
-    if "[6/6]" in line:
+    elif line.startswith("[Frames]"):
         complete_stages_before(state, "Frames")
         set_stage(state, "Frames", "running")
         state.stage = "Frames"
-        return
-    if line.startswith("visual points:") and "frames:" in line:
+    elif line.startswith("[Obsidian] success:"):
         set_stage(state, "Frames", "done")
-        state.stage = "Frames"
-        return
-    if line.startswith("[Obsidian] success:"):
         mirror_text = line[len("[Obsidian] success:") :].strip()
         state.mirror_path = Path(mirror_text)
         set_stage(state, "Obsidian", "done")
-        return
-    if line.startswith("[Obsidian] failed:"):
+        state.stage = "Obsidian"
+    elif line.startswith("[Obsidian] failed:"):
+        set_stage(state, "Frames", "done")
         state.mirror_error = line[len("[Obsidian] failed:") :].strip()
         set_stage(state, "Obsidian", "failed")
+        state.stage = "Obsidian"
+    elif line.startswith("[Done]"):
+        for name in PIPELINE_STAGES:
+            if state.stages[name].status in {"pending", "running"}:
+                set_stage(state, name, "done")
+        state.stage = "完成"
 
 
 def draw_stage(stdscr: curses.window, row: int, name: str, state: State) -> None:
@@ -360,10 +434,11 @@ def draw_home(stdscr: curses.window, state: State) -> None:
     stdscr.erase()
     put(stdscr, 0, "English2Meaning", curses.A_BOLD)
     put(stdscr, 3, "No video selected")
-    put(stdscr, 5, "[Enter] Open Video")
-    put(stdscr, 6, "[O] Open Video")
+    put(stdscr, 5, "[Enter] Open Local Video")
+    put(stdscr, 6, "[O] Open Local Video")
+    put(stdscr, 7, "[U] Add Video URL")
     put(stdscr, 8, "Obsidian:")
-    put(stdscr, 9, str(OBSIDIAN_MIRROR_DIR))
+    put(stdscr, 9, str(state.obsidian_dir or OBSIDIAN_MIRROR_DIR))
     if state.message:
         put(stdscr, 11, f"! {state.message}")
     height, _ = stdscr.getmaxyx()
@@ -374,14 +449,20 @@ def draw_home(stdscr: curses.window, state: State) -> None:
 def draw_selected(stdscr: curses.window, state: State) -> None:
     stdscr.erase()
     put(stdscr, 0, "English2Meaning", curses.A_BOLD)
-    if state.video is None:
+    if state.source is None:
         draw_home(stdscr, state)
         return
     info = state.video_info
-    put(stdscr, 2, "Video:")
-    put(stdscr, 3, state.video.name)
-    put(stdscr, 5, "Path:")
-    put(stdscr, 6, str(state.video))
+    if state.source.kind == "url":
+        put(stdscr, 2, "Source URL:")
+        put(stdscr, 3, state.source.url or state.source.raw)
+        put(stdscr, 5, "Metadata: will be read after Run confirmation")
+    else:
+        assert state.video is not None
+        put(stdscr, 2, "Video:")
+        put(stdscr, 3, state.video.name)
+        put(stdscr, 5, "Path:")
+        put(stdscr, 6, str(state.video))
     row = 8
     if info and info.duration_s is not None:
         put(stdscr, row, f"Duration: {info.duration_s:.2f}s")
@@ -389,8 +470,14 @@ def draw_selected(stdscr: curses.window, state: State) -> None:
     if info and info.container:
         put(stdscr, row, f"Container: {info.container}")
         row += 1
-    put(stdscr, row, f"Extension: {state.video.suffix or '<none>'}")
-    row += 2
+    if state.video is not None:
+        put(stdscr, row, f"Extension: {state.video.suffix or '<none>'}")
+        row += 2
+    else:
+        row += 1
+    if state.knowledge:
+        put(stdscr, row, f"Knowledge: {state.knowledge.title()}")
+        row += 2
     if info and info.error:
         put(stdscr, row, f"! Metadata error: {info.error}")
     height, _ = stdscr.getmaxyx()
@@ -401,7 +488,8 @@ def draw_selected(stdscr: curses.window, state: State) -> None:
 def draw_running(stdscr: curses.window, state: State) -> None:
     stdscr.erase()
     put(stdscr, 0, "English2Meaning", curses.A_BOLD)
-    put(stdscr, 2, f"Running: {state.video.name if state.video else '<unknown>'}")
+    source_label = state.video.name if state.video else (state.source.url if state.source else "<unknown>")
+    put(stdscr, 2, f"Running: {source_label}")
     put(stdscr, 3, f"Current: {state.stage}")
     for row, name in enumerate(PIPELINE_STAGES, start=5):
         draw_stage(stdscr, row, name, state)
@@ -416,6 +504,8 @@ def draw_results(stdscr: curses.window, state: State) -> None:
     put(stdscr, 2, "✓ Complete" if state.result == "成功" else f"! {state.result or 'Failed'}")
     if state.video:
         put(stdscr, 3, f"Video: {state.video.name}")
+    elif state.source and state.source.url:
+        put(stdscr, 3, f"URL: {state.source.url}")
     if state.elapsed_s is not None:
         put(stdscr, 4, f"Total: {state.elapsed_s:.2f}s")
     if state.output:
@@ -428,19 +518,20 @@ def draw_results(stdscr: curses.window, state: State) -> None:
         f"Visual points: {state.metrics.get('points', 0)}    "
         f"Images: {state.metrics.get('frames', 0)}",
     )
-    put(stdscr, 12, "Obsidian:")
+    put(stdscr, 11, f"Knowledge: {(state.knowledge or 'exclude').title()}")
+    put(stdscr, 13, "Obsidian:")
     if state.mirror_path:
-        put(stdscr, 13, f"✓ {state.mirror_path}")
+        put(stdscr, 14, f"✓ {state.mirror_path}")
     elif state.mirror_error:
-        put(stdscr, 13, "! Obsidian copy failed")
-        put(stdscr, 14, state.mirror_error)
+        put(stdscr, 14, "! Obsidian copy failed")
+        put(stdscr, 15, state.mirror_error)
     else:
-        put(stdscr, 13, "○ no mirror status")
+        put(stdscr, 14, "○ no mirror status")
     if state.message:
         put(stdscr, 16, f"! {state.message}")
     height, _ = stdscr.getmaxyx()
     put(stdscr, height - 3, "[A] Article  [T] Transcript  [I] Images  [O] Open Output")
-    put(stdscr, height - 2, "[N] New Video  [D] Details  [Q] Quit")
+    put(stdscr, height - 2, "[N] New Local Video  [U] New URL  [D] Details  [Q] Quit")
     stdscr.refresh()
 
 
@@ -493,6 +584,7 @@ def show_details(stdscr: curses.window, state: State) -> None:
         show_lines(stdscr, "Details", ["还没有 run output"])
         return
     files = (
+        "metadata.json",
         "visual-points.json",
         "selector.json",
         "frames.json",
@@ -500,6 +592,13 @@ def show_details(stdscr: curses.window, state: State) -> None:
         "audio-16khz-mono.wav",
         "transcript.json",
         "analysis_bundle.md",
+        "error.json",
+        "metadata.stdout.log",
+        "metadata.stderr.log",
+        "media-download.stdout.log",
+        "media-download.stderr.log",
+        "media-probe.stdout.log",
+        "media-probe.stderr.log",
     )
     lines = [f"Run output: {state.output}", ""]
     lines.extend(["--- pipeline stdout ---", *state.log, ""])
@@ -533,11 +632,19 @@ def open_output(state: State) -> None:
 
 
 def run_pipeline(stdscr: curses.window, state: State) -> None:
-    if state.video is None or not state.video.is_file():
+    if state.source is None:
         state.view = "home"
-        state.message = "请输入一个存在的视频文件。"
+        state.message = "请先选择本地视频或输入 URL。"
         return
-    if state.output is None:
+    if state.source.kind == "local_file" and (state.video is None or not state.video.is_file()):
+        state.view = "home"
+        state.message = "找不到本地视频文件。"
+        return
+    if state.knowledge not in {"include", "exclude"}:
+        state.message = "请先选择 Knowledge 用途。"
+        return
+    if state.source.kind == "local_file" and state.output is None:
+        assert state.video is not None
         state.output = default_output(state.video)
     if not PIPELINE.is_file():
         state.view = "results"
@@ -545,7 +652,12 @@ def run_pipeline(stdscr: curses.window, state: State) -> None:
         state.message = f"找不到 pipeline.py：{PIPELINE}"
         return
 
-    command = [sys.executable, str(PIPELINE), str(state.video), "--output", str(state.output)]
+    command = [sys.executable, str(PIPELINE), state.source.raw]
+    if state.output is not None:
+        command.extend(["--output", str(state.output)])
+    command.extend(["--knowledge", state.knowledge])
+    if state.obsidian_dir is not None:
+        command.extend(["--obsidian-dir", str(state.obsidian_dir)])
     state.view = "running"
     state.stage = "启动"
     state.result = "运行中"
@@ -652,8 +764,10 @@ def run_pipeline(stdscr: curses.window, state: State) -> None:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("video", nargs="?", type=Path, help="可选：启动时直接指定视频")
+    parser.add_argument("video", nargs="?", help="可选：启动时直接指定本地视频或 URL")
     parser.add_argument("--output", type=Path, help="可选：指定输出目录；省略时自动生成")
+    parser.add_argument("--knowledge", choices=("include", "exclude"), help="知识库候选池标记")
+    parser.add_argument("--obsidian-dir", type=Path, help="Obsidian mirror 目录")
     return parser.parse_args(argv)
 
 
@@ -665,9 +779,12 @@ def app(stdscr: curses.window, args: argparse.Namespace) -> None:
     state = State(
         output=args.output.expanduser().resolve() if args.output else None,
         output_explicit=args.output is not None,
+        obsidian_dir=args.obsidian_dir.expanduser().resolve() if args.obsidian_dir else None,
+        knowledge=args.knowledge,
+        knowledge_locked=args.knowledge is not None,
     )
     if args.video is not None:
-        select_video(state, args.video)
+        select_source(state, args.video)
 
     while True:
         draw_main(stdscr, state)
@@ -677,14 +794,18 @@ def app(stdscr: curses.window, args: argparse.Namespace) -> None:
                 return
             if is_enter(key) or key in (ord("o"), ord("O")):
                 pick_video(stdscr, state)
+            elif key in (ord("u"), ord("U")):
+                prompt_url(stdscr, state)
             continue
         if state.view == "selected":
             if is_enter(key):
-                run_pipeline(stdscr, state)
+                if choose_knowledge(stdscr, state):
+                    run_pipeline(stdscr, state)
             elif key in (ord("c"), ord("C")):
                 pick_video(stdscr, state)
             elif key in (ord("q"), ord("Q")):
                 state.video = None
+                state.source = None
                 state.video_info = None
                 state.view = "home"
                 state.message = ""
@@ -702,6 +823,8 @@ def app(stdscr: curses.window, args: argparse.Namespace) -> None:
             open_output(state)
         elif key in (ord("n"), ord("N")):
             pick_video(stdscr, state)
+        elif key in (ord("u"), ord("U")):
+            prompt_url(stdscr, state)
         elif key in (ord("d"), ord("D")):
             show_details(stdscr, state)
         elif key in (ord("q"), ord("Q")):

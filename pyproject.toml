@@ -13,4 +13,4 @@ dependencies = []
 e2m = "tui:main"
 
 [tool.setuptools]
-py-modules = ["pipeline", "selector", "article_generator", "tui"]
+py-modules = ["pipeline", "selector", "article_generator", "acquisition", "source", "tui"]
