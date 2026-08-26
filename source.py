@@ -284,6 +284,8 @@ def build_frontmatter(metadata: dict[str, Any]) -> str:
         "collection: E2M",
         "source_type: video",
     ]
+    if safe_filename(title) != title:
+        lines.append(f"source_title: {_yaml_string(title)}")
     platform = metadata_platform(metadata)
     source_url = metadata_url(metadata, metadata.get("source_url"))
     source_id = metadata_id(metadata)

@@ -68,6 +68,23 @@ class UrlPipelineContractTests(unittest.TestCase):
             self.assertEqual(cached_metadata["knowledge"], "exclude")
             self.assertEqual(cached_media, media)
 
+            media.write_bytes(b"changed media")
+            with patch("pipeline.fetch_metadata", return_value=raw), patch(
+                "pipeline.download_video", side_effect=fake_download
+            ) as download, patch("pipeline.probe_media", return_value=probe):
+                refreshed_run, _, refreshed_media, _ = pipeline._prepare_url_source(
+                    source,
+                    requested=None,
+                    output_root=root,
+                    force=True,
+                    knowledge="exclude",
+                    ytdlp="fake-yt-dlp",
+                    ffprobe="fake-ffprobe",
+                )
+            self.assertEqual(refreshed_run, run)
+            self.assertEqual(refreshed_media, media)
+            download.assert_called_once()
+
             changed_id = {**raw, "id": "different-id"}
             with patch("pipeline.fetch_metadata", return_value=changed_id), patch(
                 "pipeline.download_video", side_effect=AssertionError("source ID mismatch must reject cache")

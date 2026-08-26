@@ -143,7 +143,7 @@ selector 会把通过校验的结果写成 `visual-points.json`，然后默认�
   --frames-only --force
 ```
 
-`--force` 只在 source kind、URL/source ID 或本地文件 fingerprint、ASR model、language、transcript schema、segments contract 和 16 kHz mono PCM WAV 全部匹配时复用。不会仅因为 `transcript.json` 存在就复用；selector 还会校验 points schema、模型、语言和 transcript 摘要，article 还会校验 source、模型、语言、transcript 摘要和正文 hash。knowledge 变化只重写确定性的 frontmatter，不重新调用 article LLM。
+`--force` 只在 source kind、URL/source ID、下载媒体 fingerprint 或本地文件 fingerprint、ASR model、language、transcript schema、segments contract 和 16 kHz mono PCM WAV 全部匹配时复用。不会仅因为 `transcript.json` 存在就复用；selector 还会校验 points schema、模型、语言和 transcript 摘要，article 还会校验 source、模型、语言、transcript 摘要和正文 hash。knowledge 变化只重写确定性的 frontmatter，不重新调用 article LLM。
 
 `--no-selector` / `--asr-only` 只生成音频、transcript 和 prompt；`--asr-only` 会保留 knowledge 到 `metadata.json`，但不生成 article，也不执行 Obsidian mirror。
 
@@ -194,7 +194,7 @@ Home 页面：
 - `[D]`：查看内部 debug 文件和原始日志
 - `[Q]`：退出
 
-运行过程中主界面只显示 Source Metadata、Video Download、Audio、Whisper ASR、Transcript、Visual Selection、Article、Frames 和 Obsidian 的 `✓/●/○` 状态；pipeline 原始 stdout、yt-dlp 日志和内部 JSON 只保留在 Details 中。完成页显示 Knowledge、article、transcript、visual points、frames 和实际 mirror 路径。`Q` 会请求停止当前 subprocess。
+运行过程中主界面只显示 Source Metadata、Video Download、Audio、Whisper ASR、Transcript、Visual Selection、Article、Frames 和 Obsidian 的 `✓/●/○` 状态；pipeline 原始 stdout、yt-dlp 日志和内部 JSON 只保留在 Details 中。完成页显示 Knowledge、article、transcript、visual points、frames 和实际 mirror 路径。`Q` 会请求停止当前 pipeline 进程组及其 ffmpeg/yt-dlp 子进程。
 
 文件选择器不限制扩展名；实际能否处理由 `ffprobe` 和 `ffmpeg` 对 container/codecs 的读取能力决定。
 
@@ -269,7 +269,7 @@ tags:
 ---
 ```
 
-本地来源没有可靠 URL、ID、作者或平台时省略这些字段；绝不把本地绝对路径、cookie、request headers 或完整未过滤 metadata 写进 frontmatter。E2M 只写 `status: raw`，不创建 Concept、MOC、Wiki 链接，也不自动写 `[[内部链接]]`。历史笔记没有 `knowledge` 字段时不自动推断、不修改。
+本地来源没有可靠 URL、ID、作者或平台时省略这些字段；绝不把本地绝对路径、cookie、request headers 或完整未过滤 metadata 写进 frontmatter。若真实标题因文件名安全处理而被规范化，header 会额外保留 `source_title`；没有发生规范化时省略该字段。E2M 只写 `status: raw`，不创建 Concept、MOC、Wiki 链接，也不自动写 `[[内部链接]]`。历史笔记没有 `knowledge` 字段时不自动推断、不修改。
 
 ## URL acquisition、失败和 run
 

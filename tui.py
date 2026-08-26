@@ -11,6 +11,7 @@ import math
 import os
 import re
 import select
+import signal
 import shutil
 import subprocess
 import sys
@@ -91,6 +92,19 @@ def default_output(video: Path) -> Path:
 def add_log(state: State, message: str) -> None:
     state.log.append(message)
     del state.log[:-120]
+
+
+def _stop_process(process: subprocess.Popen[bytes], *, force: bool = False) -> None:
+    """Stop the pipeline and its ffmpeg/yt-dlp descendants on macOS."""
+
+    signum = signal.SIGKILL if force else signal.SIGTERM
+    try:
+        os.killpg(process.pid, signum)
+    except OSError:
+        try:
+            (process.kill if force else process.terminate)()
+        except OSError:
+            pass
 
 
 def put(stdscr: curses.window, row: int, text: str, attribute: int = 0) -> None:
@@ -675,6 +689,7 @@ def run_pipeline(stdscr: curses.window, state: State) -> None:
             cwd=str(PROJECT_DIR),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
     except OSError as exc:
         state.view = "results"
@@ -711,7 +726,7 @@ def run_pipeline(stdscr: curses.window, state: State) -> None:
                             update_stage_from_line(state, line)
             key = stdscr.getch()
             if key in (ord("q"), ord("Q")):
-                process.terminate()
+                _stop_process(process)
                 interrupted = True
                 add_log(state, "已请求停止当前运行……")
                 break
@@ -721,7 +736,7 @@ def run_pipeline(stdscr: curses.window, state: State) -> None:
             try:
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                process.kill()
+                _stop_process(process, force=True)
                 process.wait()
         else:
             process.wait()

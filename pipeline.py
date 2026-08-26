@@ -41,6 +41,7 @@ from source import (
     add_frontmatter,
     build_source_metadata,
     default_obsidian_dir,
+    file_fingerprint,
     load_metadata,
     parse_source,
     safe_filename,
@@ -583,6 +584,8 @@ def _transcript_cache_matches(
     try:
         if not source_cache_matches(metadata, source):
             return False
+        if not _media_cache_matches(run_dir, metadata):
+            return False
         transcript = json.loads((run_dir / "transcript.json").read_text(encoding="utf-8"))
         if not isinstance(transcript, dict):
             return False
@@ -593,6 +596,11 @@ def _transcript_cache_matches(
         if transcript.get("model") != model or transcript.get("language") != language:
             return False
         if transcript.get("source_id") != metadata.get("source_id"):
+            return False
+        expected_fingerprint = metadata.get("local_file_fingerprint") or metadata.get(
+            "media_fingerprint"
+        )
+        if transcript.get("source_fingerprint") != expected_fingerprint:
             return False
         segments = transcript.get("segments")
         if not isinstance(segments, list) or not segments:
@@ -773,6 +781,19 @@ def _media_path_from_metadata(run_dir: Path, metadata: dict[str, Any]) -> Path |
     return path.resolve()
 
 
+def _media_cache_matches(run_dir: Path, metadata: dict[str, Any]) -> bool:
+    """Require the cached media identity recorded in the source contract."""
+
+    media = _media_path_from_metadata(run_dir, metadata)
+    stored_fingerprint = metadata.get("media_fingerprint")
+    if media is None or not media.is_file() or not isinstance(stored_fingerprint, dict):
+        return False
+    try:
+        return stored_fingerprint == file_fingerprint(media)
+    except SourceError:
+        return False
+
+
 def _prepare_url_source(
     source: SourceInput,
     *,
@@ -871,10 +892,21 @@ def _prepare_url_source(
     media = _media_path_from_metadata(run_dir, metadata)
     media_probe: dict[str, Any] | None = None
     if media is not None and media.is_file():
+        stored_fingerprint = existing.get("media_fingerprint") if existing else None
         try:
-            media_probe = probe_media(ffprobe, media, run_dir)
-        except AcquisitionError:
+            media_matches = (
+                isinstance(stored_fingerprint, dict)
+                and stored_fingerprint == file_fingerprint(media)
+            )
+        except SourceError:
+            media_matches = False
+        if not media_matches:
             media = None
+        else:
+            try:
+                media_probe = probe_media(ffprobe, media, run_dir)
+            except AcquisitionError:
+                media = None
     if media is None:
         print("[Video Download] 下载包含 video/audio stream 的媒体", flush=True)
         try:

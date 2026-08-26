@@ -62,6 +62,7 @@ class SourceContractTests(unittest.TestCase):
         self.assertEqual(parsed["knowledge"], "include")
         self.assertEqual(parsed["platform"], "youtube")
         self.assertEqual(parsed["source_id"], "abc123")
+        self.assertEqual(parsed["source_title"], 'A "faithful" title: demo')
         self.assertEqual(parsed["published"].isoformat(), "2026-08-25")
         self.assertNotIn("private_path", parsed)
         self.assertNotIn("/Users/alan", build_frontmatter(metadata))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -91,6 +92,20 @@ class TuiKnowledgeTests(unittest.TestCase):
             selected, error = tui.choose_video_file()
         self.assertIsNone(selected)
         self.assertIsNone(error)
+
+    def test_stop_process_targets_pipeline_process_group(self) -> None:
+        class Process:
+            pid = 1234
+
+            def terminate(self) -> None:
+                raise AssertionError("process-group stop should be used")
+
+            def kill(self) -> None:
+                raise AssertionError("process-group stop should be used")
+
+        with patch("tui.os.killpg") as killpg:
+            tui._stop_process(Process())
+        killpg.assert_called_once_with(1234, signal.SIGTERM)
 
     def test_cli_knowledge_argument_is_strictly_parsed(self) -> None:
         args = tui.parse_args(["https://example.com/video", "--knowledge", "include"])
