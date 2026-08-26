@@ -1,12 +1,14 @@
 # English2Meaning
 
-一个控制复杂度的本地最小链路：
+一个控制复杂度的本地视频理解链路，支持本地文件和 yt-dlp 可处理的 URL：
 
 ```text
-Video -> ffmpeg 音频 -> MLX Whisper 带时间戳 transcript
-      -> LLM visual-points JSON -> ffmpeg 定点截图
+Local file / URL
+      -> source metadata + local media
+      -> ffmpeg 音频 -> MLX Whisper 带时间戳 transcript
+      -> local LLM visual-points JSON -> ffmpeg 定点截图
       -> faithful reading article.md + transcript + frames
-      -> copy article.md to /Users/alan/Obsidian/E2M
+      -> copy article.md to $HOME/Obsidian/Sources/E2M
 ```
 
 最终运行时只保留一个 ASR：`mlx-community/whisper-large-v3-turbo`。
@@ -16,7 +18,8 @@ Video -> ffmpeg 音频 -> MLX Whisper 带时间戳 transcript
 
 - macOS 26.6.2 / Apple Silicon arm64 / 16 GB RAM
 - Python 3.12.14（`uv` 创建）
-- Homebrew `ffmpeg 9.0.1`
+- Homebrew `ffmpeg 9.0.1` / `ffprobe 9.0.1`
+- `yt-dlp 2026.08.19`
 - `mlx-whisper 0.4.3` / `mlx-lm 0.31.3` / `mlx 0.32.1`
 - PyTorch MPS 可用；最终运行脚本不依赖 PyTorch API
 
@@ -24,12 +27,13 @@ Video -> ffmpeg 音频 -> MLX Whisper 带时间戳 transcript
 
 ```bash
 brew install ffmpeg
+python3 -m pip install --user -U yt-dlp
 uv venv --python 3.12 /Users/alan/English2Meaning/.venv
 uv pip install --python /Users/alan/English2Meaning/.venv/bin/python -r /Users/alan/English2Meaning/requirements.txt
 uv pip install --python /Users/alan/English2Meaning/.venv/bin/python --no-deps -e /Users/alan/English2Meaning
 ```
 
-首次运行会从 Hugging Face 下载 `mlx-community/whisper-large-v3-turbo`，权重约 1.61 GB；之后复用本机 Hugging Face 缓存。
+首次运行会从 Hugging Face 下载 `mlx-community/whisper-large-v3-turbo`，权重约 1.61 GB；之后复用本机 Hugging Face 缓存。URL 模式还需要可执行的 `yt-dlp`、`ffmpeg` 和 `ffprobe`。
 
 ## CLI Entry
 
@@ -44,7 +48,11 @@ e2m
 
 ```bash
 e2m /path/to/input-video.mp4
+e2m "https://www.youtube.com/watch?v=..."
+e2m --knowledge exclude
 ```
+
+没有 `--knowledge` 时，TUI 在来源确认后询问；显式传入时应用于当前任务。URL 也可以在 Home 按 `[U]` 输入。
 
 原来的独立脚本方式仍然可用：
 
@@ -54,14 +62,30 @@ e2m /path/to/input-video.mp4
 
 ## 自动运行
 
-默认命令完成完整最小链路：音频提取、Whisper、local visual selector、校验、article.md、定点截帧和 bundle：
+本地视频和 URL 使用同一个后续 pipeline。`--knowledge` 显式决定这份 Source 是否进入知识库候选池；它不代表已经生成 Concept/MOC。
+
+本地视频：
 
 ```bash
 /Users/alan/English2Meaning/.venv/bin/python \
   /Users/alan/English2Meaning/pipeline.py \
   /path/to/input-video.mp4 \
-  --output /Users/alan/English2Meaning/runs/my-video
+  --output /Users/alan/English2Meaning/runs/my-video \
+  --knowledge exclude
 ```
+
+URL：
+
+```bash
+/Users/alan/English2Meaning/.venv/bin/python \
+  /Users/alan/English2Meaning/pipeline.py \
+  "https://www.youtube.com/watch?v=..." \
+  --knowledge include
+```
+
+没有传 `--knowledge` 时，交互式终端会询问 `Y/N/C`；非交互运行安全默认为 `exclude` 并在 stdout 记录。`C` 在任何 prerequisite、yt-dlp、ffmpeg、Whisper 或 LLM 启动前结束任务。
+
+URL 模式固定禁用 playlist，下载包含 video/audio stream 的媒体，默认使用不超过 1080p 的视频+音频选择并合并为适合 ffmpeg/ffprobe 的媒体。不会静默降级为 audio-only，也不会绕过登录、地区、风控、付费或平台权限。
 
 默认 selector 实际使用：
 
@@ -76,9 +100,9 @@ e2m /path/to/input-video.mp4
 ]
 ```
 
-selector 会把通过校验的结果写成 `visual-points.json`，然后默认每个点截取前后各一张截图。
+selector 会把通过校验的结果写成 `visual-points.json`，然后默认每个点截取 `-2s / 0s / +2s` 三张截图。
 
-## 调试和兼容运行
+## 调试和缓存
 
 只做音频、ASR、transcript 和 prompt，不运行 selector：
 
@@ -119,7 +143,9 @@ selector 会把通过校验的结果写成 `visual-points.json`，然后默认�
   --frames-only --force
 ```
 
-`--force` 在已有相同视频、模型和语言的 `transcript.json` 时会复用音频和 ASR 结果。`--no-selector` 等同于只生成旧式 prompt；默认不需要人工复制 prompt 或 JSON。
+`--force` 只在 source kind、URL/source ID、下载媒体 fingerprint 或本地文件 fingerprint、ASR model、language、transcript schema、segments contract 和 16 kHz mono PCM WAV 全部匹配时复用。不会仅因为 `transcript.json` 存在就复用；selector 还会校验 points schema、模型、语言和 transcript 摘要，article 还会校验 source、模型、语言、transcript 摘要和正文 hash。knowledge 变化只重写确定性的 frontmatter，不重新调用 article LLM。
+
+`--no-selector` / `--asr-only` 只生成音频、transcript 和 prompt；`--asr-only` 会保留 knowledge 到 `metadata.json`，但不生成 article，也不执行 Obsidian mirror。
 
 ## Faithful Reading Article
 
@@ -142,9 +168,16 @@ TUI 使用 Python 3.12 自带的 `curses`，不增加 TUI framework 依赖。普
 Home 页面：
 
 - `[Enter]` 或 `[O]`：通过 `osascript` 打开 macOS 原生文件选择器
+- `[U]`：输入 `http/https` 视频 URL
 - `[Q]`：退出
 
-选择视频后：
+选择本地视频或 URL 后，按 Enter 会先显示知识库候选选择：
+
+- `[Y]`：`knowledge: include`
+- `[N]`：`knowledge: exclude`
+- `[C]`：取消当前任务，不启动处理进程
+
+选择来源后：
 
 - `[Enter]`：确认并运行 pipeline
 - `[C]`：重新选择视频
@@ -156,11 +189,12 @@ Home 页面：
 - `[T]`：查看 `transcript.txt`
 - `[I]`：用 Finder 打开 `frames/`
 - `[O]`：用 Finder 打开 run output
-- `[N]`：选择并处理下一个视频
+- `[N]`：选择并处理下一个本地视频
+- `[U]`：输入并处理下一个 URL
 - `[D]`：查看内部 debug 文件和原始日志
 - `[Q]`：退出
 
-运行过程中主界面只显示 Audio、Whisper ASR、Transcript / prompt、Visual Selection、Article、Frames 和 Obsidian 的 `✓/●/○` 状态；pipeline 原始 stdout 只保留在 Details 中。`Q` 会请求停止当前 subprocess。
+运行过程中主界面只显示 Source Metadata、Video Download、Audio、Whisper ASR、Transcript、Visual Selection、Article、Frames 和 Obsidian 的 `✓/●/○` 状态；pipeline 原始 stdout、yt-dlp 日志和内部 JSON 只保留在 Details 中。完成页显示 Knowledge、article、transcript、visual points、frames 和实际 mirror 路径。`Q` 会请求停止当前 pipeline 进程组及其 ffmpeg/yt-dlp 子进程。
 
 文件选择器不限制扩展名；实际能否处理由 `ffprobe` 和 `ffmpeg` 对 container/codecs 的读取能力决定。
 
@@ -174,30 +208,93 @@ Home 页面：
 - `transcript.txt`：带时间段的英文 transcript
 - `frames/`：visual points 附近的 JPG 截图
 
-完成完整 pipeline 后，`article.md` 还会被复制到固定目录 `/Users/alan/Obsidian/E2M`。run output 中的原始 `article.md` 始终保留。
+完成完整 pipeline 后，`article.md` 还会被复制到默认目录 `$HOME/Obsidian/Sources/E2M`。run output 中的原始 `article.md` 始终保留。
 
 ### Internal Outputs
 
 以下文件用于缓存、调试和交给多模态模型，不是日常阅读入口：
 
 - `audio-16khz-mono.wav`：ffmpeg 抽出的 ASR 输入
+- `metadata.json`：source contract、真实 yt-dlp metadata、媒体信息、knowledge 和阶段状态
 - `transcript.json`：`segments[].start/end/text` 与 `segments[].words[].start/end`
 - `visual-points.json`：local selector 返回并通过校验的 points
 - `selector.json`：实际模型、runtime、耗时和点数
 - `frames.json`：每个点、偏移、实际截取时间和文件路径
 - `visual_selection_prompt.md`：selector contract；时间戳使用数值秒
 - `analysis_bundle.md`：当前输出文件清单和截图索引
+- `*.stdout.log` / `*.stderr.log`：metadata、下载、probe、音频和截图命令日志
+- `error.json`：失败阶段和简明原因；失败 run 不删除中间证据
 
 ## Obsidian mirror
 
-镜像只做文件复制，不重新调用 LLM，也不修改 article 内容。目标文件名取输入视频的 stem：
+镜像只做文件复制，不重新调用 LLM，也不修改 article 内容。目标文件名优先取 URL 的真实 yt-dlp title，本地文件取 stem：
 
 ```text
 How OAuth Works.mkv
-→ /Users/alan/Obsidian/E2M/How OAuth Works.md
+→ $HOME/Obsidian/Sources/E2M/How OAuth Works.md
+```
+
+目录优先级为：
+
+```text
+--obsidian-dir > E2M_OBSIDIAN_DIR > $HOME/Obsidian/Sources/E2M
 ```
 
 如果目标已存在，会依次使用 ` (2)`, ` (3)` 等后缀，绝不静默覆盖。Obsidian 是 secondary output：复制失败时会显示精确错误，但 article、transcript、frames 等核心 pipeline 仍可成功完成。
+
+## Source frontmatter
+
+article 正文先由现有 Faithful Reading Article generator 生成；完成 visual/article 流程后，再由真实 source metadata 确定性添加 YAML。`knowledge` 和 `status` 是独立字段：
+
+```yaml
+---
+title: "真实标题"
+type: source
+collection: E2M
+source_type: video
+platform: "youtube"
+source: "https://..."
+source_id: "真实 ID"
+author:
+  - "真实作者"
+published: 2026-08-25
+created: 2026-08-25
+language: en
+knowledge: include
+status: raw
+topics: []
+tags:
+  - source
+  - source/e2m
+---
+```
+
+本地来源没有可靠 URL、ID、作者或平台时省略这些字段；绝不把本地绝对路径、cookie、request headers 或完整未过滤 metadata 写进 frontmatter。若真实标题因文件名安全处理而被规范化，header 会额外保留 `source_title`；没有发生规范化时省略该字段。E2M 只写 `status: raw`，不创建 Concept、MOC、Wiki 链接，也不自动写 `[[内部链接]]`。历史笔记没有 `knowledge` 字段时不自动推断、不修改。
+
+## URL acquisition、失败和 run
+
+URL run 目录名来自 yt-dlp 返回的真实 title 和 ID，并经过安全文件名处理：
+
+```text
+runs/
+└── Video Title-VIDEO_ID/
+    ├── metadata.json
+    ├── downloaded-video.*
+    ├── audio-16khz-mono.wav
+    ├── transcript.json
+    ├── transcript.txt
+    ├── visual-points.json
+    ├── selector.json
+    ├── article.md
+    ├── frames.json
+    ├── frames/
+    ├── analysis_bundle.md
+    └── *.stdout.log / *.stderr.log
+```
+
+`metadata.json` 只作为 run 内部证据保存真实 yt-dlp metadata 和 source contract；Obsidian frontmatter 只使用确定性的来源字段。阶段失败会记录为 Source Metadata、Video Download、Audio、Whisper ASR、Transcript、Visual Selection、Article、Frames 或 Obsidian。metadata 已取得但下载失败时保留 run、metadata 和原始日志；mirror 失败只产生 warning。
+
+E2M 不按扩展名白名单限制 URL 或本地输入；是否可处理取决于当前 `ffprobe` 是否识别到有效 video/audio stream，以及 `ffmpeg` 是否能完成 16 kHz mono WAV 抽取。
 
 ## MKV 实测
 
@@ -244,6 +341,17 @@ Qwen 初次使用 `max_new_tokens=512` 时出现中后段截断；按官方长�
 | `api-in-3-minutes.mp4` | 44 segments | 5 / 15 | 3,603 chars，8 段 | 保留 waiter analogy、航空订票 API 请求/响应流程和 MuleSoft；没有发现额外编造 |
 
 三条文章都没有出现总结式改写或明显词汇升级。已知限制是 article generator 忠实继承 transcript 的 ASR 错误，例如 OIDC 视频中的 `GWT analyzer`、API 视频中的 `software options`；它不会擅自用外部知识改正这些词。
+
+## Deterministic tests
+
+不下载真实 URL、不加载大模型即可运行 source/acquisition/cache/frontmatter/TUI 和本地 media smoke tests：
+
+```bash
+/Users/alan/English2Meaning/.venv/bin/python \
+  -m unittest discover -s /Users/alan/English2Meaning/tests -v
+```
+
+真实 URL 下载和模型 E2E 需要用户提供测试 URL 并明确允许执行；当前测试使用 fake yt-dlp 和本地合成视频，不伪造网络结果。
 
 在本机的三次集成运行中，Whisper 均由已有缓存复用；selector + article + 截帧总耗时约 31.65–35.33 秒，selector 约 13.33–15.05 秒，article 约 14.99–19.16 秒，最大常驻内存约 2.86 GB。完整首次下载模型的峰值不计入日常运行时间。
 
