@@ -520,9 +520,9 @@ def _resolve_knowledge(value: str | None) -> str:
     if not sys.stdin.isatty():
         print("[Knowledge] --knowledge 未提供；非交互运行安全默认 exclude", flush=True)
         return "exclude"
-    print("是否将这份资料加入知识库候选池？", flush=True)
-    print("[Y] 是：允许后续提炼为 Concept/MOC", flush=True)
-    print("[N] 否：仅保存为英语学习 Source", flush=True)
+    print("是否加入知识库？", flush=True)
+    print("[Y] 是：以后可以整理成概念或主题导航", flush=True)
+    print("[N] 否：只保存原始文章/学习资料", flush=True)
     print("[C] 取消", flush=True)
     while True:
         answer = sys.stdin.readline()
@@ -941,7 +941,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--knowledge",
         choices=("include", "exclude"),
-        help="知识库候选池标记；省略时交互询问，非交互默认为 exclude",
+        help="知识库选择；省略时交互询问，非交互默认为 exclude",
     )
     parser.add_argument(
         "--obsidian-dir",
