@@ -280,9 +280,9 @@ def choose_knowledge(stdscr: curses.window, state: State) -> bool:
             put(stdscr, 2, f"URL: {state.source.url}")
         elif state.video:
             put(stdscr, 2, f"Video: {state.video.name}")
-        put(stdscr, 4, "是否将这份资料加入知识库候选池？")
-        put(stdscr, 6, "[Y] 是：允许后续提炼为 Concept/MOC")
-        put(stdscr, 7, "[N] 否：仅保存为英语学习 Source")
+        put(stdscr, 4, "是否加入知识库？")
+        put(stdscr, 6, "[Y] 是：以后可以整理成概念或主题导航")
+        put(stdscr, 7, "[N] 否：只保存原始文章/学习资料")
         put(stdscr, 8, "[C] 取消当前任务")
         stdscr.refresh()
         key = stdscr.getch()
@@ -781,7 +781,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", nargs="?", help="可选：启动时直接指定本地视频或 URL")
     parser.add_argument("--output", type=Path, help="可选：指定输出目录；省略时自动生成")
-    parser.add_argument("--knowledge", choices=("include", "exclude"), help="知识库候选池标记")
+    parser.add_argument("--knowledge", choices=("include", "exclude"), help="知识库选择")
     parser.add_argument("--obsidian-dir", type=Path, help="Obsidian mirror 目录")
     return parser.parse_args(argv)
 

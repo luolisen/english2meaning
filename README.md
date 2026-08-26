@@ -62,7 +62,7 @@ e2m --knowledge exclude
 
 ## 自动运行
 
-本地视频和 URL 使用同一个后续 pipeline。`--knowledge` 显式决定这份 Source 是否进入知识库候选池；它不代表已经生成 Concept/MOC。
+本地视频和 URL 使用同一个后续 pipeline。`--knowledge` 显式决定这份 Source 是否加入知识库；选择加入只表示以后可以整理成概念或主题导航，不会立即自动生成这些内容。
 
 本地视频：
 
@@ -269,7 +269,7 @@ tags:
 ---
 ```
 
-本地来源没有可靠 URL、ID、作者或平台时省略这些字段；绝不把本地绝对路径、cookie、request headers 或完整未过滤 metadata 写进 frontmatter。若真实标题因文件名安全处理而被规范化，header 会额外保留 `source_title`；没有发生规范化时省略该字段。E2M 只写 `status: raw`，不创建 Concept、MOC、Wiki 链接，也不自动写 `[[内部链接]]`。历史笔记没有 `knowledge` 字段时不自动推断、不修改。
+本地来源没有可靠 URL、ID、作者或平台时省略这些字段；绝不把本地绝对路径、cookie、request headers 或完整未过滤 metadata 写进 frontmatter。E2M producer 使用真实来源标题作为 `title`；文件名安全处理不改变标题语义，也不自动写入 `source_title`。只有知识库维护 Agent 经用户确认进行语义重命名时，才用 `source_title` 保存原始标题。E2M 只写 `status: raw`，不创建 Concept、主题导航、Wiki 链接，也不自动写 `[[内部链接]]`。历史笔记没有 `knowledge` 字段时不自动推断、不修改。
 
 ## URL acquisition、失败和 run
 

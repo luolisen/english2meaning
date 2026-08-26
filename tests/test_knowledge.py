@@ -21,6 +21,14 @@ class KnowledgeChoiceTests(unittest.TestCase):
             self.assertEqual(pipeline._resolve_knowledge(None), "exclude")
         self.assertIn("exclude", output.getvalue())
 
+    def test_prompt_uses_plain_language(self) -> None:
+        with patch("pipeline.sys.stdin", _InteractiveInput("n\n")), patch(
+            "pipeline.sys.stdout", new_callable=io.StringIO
+        ) as output:
+            self.assertEqual(pipeline._resolve_knowledge(None), "exclude")
+        self.assertIn("是否加入知识库？", output.getvalue())
+        self.assertNotIn("MOC", output.getvalue())
+
     def test_interactive_cancel_happens_before_prerequisite_subprocess(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             video = Path(temp) / "input.mp4"
